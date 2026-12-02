@@ -8,6 +8,8 @@ export const definition = Plugin.define({
       "panel.title": "3D Viewport",
       "viewport.error": "Scene error",
       "viewport.hint": "drag to orbit · scroll to zoom",
+      "viewport.starting": "Starting isolated viewer…",
+      "viewport.rendering": "rendering scene…",
       "viewport.empty": "Waiting for scene code — run threejs_preview or send a ```threejs block.",
     },
   },

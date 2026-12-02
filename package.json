@@ -2,6 +2,11 @@
   "name": "opencode-threejs-viewport",
   "version": "0.0.1",
   "description": "Live Three.js viewport for OpenCode Desktop — the agent writes scene code, sees the render, and iterates.",
+  "scripts": {
+    "build": "vite build --config vite.viewer.config.ts && vite build",
+    "typecheck": "tsc --noEmit",
+    "watch": "npm run build && vite build --watch"
+  },
   "type": "module",
   "license": "MIT",
   "exports": {

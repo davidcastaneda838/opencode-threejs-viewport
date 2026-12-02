@@ -1,80 +1,77 @@
-import * as THREE from "three"
-import { OrbitControls } from "three/addons/controls/OrbitControls.js"
-import { createComputed, createSignal, on, onCleanup, onMount, Show } from "solid-js"
+import { onCleanup, createSignal, Show } from "solid-js"
 import { Command, Panel, type Plugin } from "@opencode/plugin/gui"
 import type { definition } from "./definition"
+import { Viewer } from "./contract"
 import { ThreeViewport } from "../rpc"
 
-/**
- * Builds a scene from agent code. The code receives the `THREE` namespace and
- * a fresh `scene`, and may register `scene.userData.tick = (dt, t) => {}` for
- * per-frame animation.
- *
- * TODO(milestone 2): this evaluation moves into the isolated WebContentsView
- * viewer page so agent code can never damage the app window.
- */
-function applyScene(source: string, scene: THREE.Scene, onError: (message: string | null) => void): void {
-  try {
-    const fn = new Function("THREE", "scene", `"use strict";\n${source}`)
-    fn(THREE, scene)
-    onError(null)
-  } catch (error) {
-    onError(error instanceof Error ? `${error.name}: ${error.message}` : String(error))
+/** Chunked base64 (spread would overflow the stack on large JPEGs). */
+function toBase64(bytes: Uint8Array): string {
+  let binary = ""
+  const chunk = 0x8000
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk))
   }
-}
-
-/** Default scene shown before any code arrives: a slowly tumbling cube. */
-function buildDemoScene(scene: THREE.Scene): void {
-  scene.background = new THREE.Color(0x15151b)
-  scene.add(new THREE.AmbientLight(0xffffff, 0.7))
-  const key = new THREE.DirectionalLight(0xffffff, 2.4)
-  key.position.set(3, 5, 2)
-  scene.add(key)
-
-  const cube = new THREE.Mesh(
-    new THREE.BoxGeometry(1, 1, 1),
-    new THREE.MeshStandardMaterial({ color: 0x7c6cff, roughness: 0.35, metalness: 0.15 }),
-  )
-  cube.rotation.set(0.5, 0.7, 0)
-  scene.add(cube)
-
-  const grid = new THREE.GridHelper(8, 16, 0x3a3a46, 0x24242c)
-  grid.position.y = -1
-  scene.add(grid)
-
-  scene.userData.tick = (_dt: number, t: number) => {
-    cube.rotation.y = t * 0.6
-    cube.rotation.x = 0.4 + t * 0.25
-  }
-}
-
-function disposeScene(scene: THREE.Scene): void {
-  scene.traverse((object) => {
-    const mesh = object as THREE.Mesh
-    if (mesh.geometry) mesh.geometry.dispose()
-    const material = (mesh as { material?: THREE.Material | THREE.Material[] }).material
-    if (Array.isArray(material)) material.forEach((m) => m.dispose())
-    else material?.dispose()
-  })
+  return btoa(binary)
 }
 
 export const setup: Plugin.Setup<typeof definition> = (ctx) => {
-  const [code, setCode] = createSignal<string | null>(null)
+  const isDesktop = ctx.app.platform === "desktop"
+  const [embedID, setEmbedID] = createSignal<string | null>(null)
   const [error, setError] = createSignal<string | null>(null)
+  const [rendering, setRendering] = createSignal(false)
 
-  // TODO: read `ctx.client` at the call site instead (it changes on server restarts).
-  const view = ctx.client.rpc(ThreeViewport)
-  void view
-    .current({})
-    .then((state) => {
-      const latest = (state as { code: string | null }).code
-      if (latest) setCode(latest)
+  // --- Driver: server RPC events -> isolated viewer -> screenshot -> server ---
+
+  if (isDesktop) {
+    // TODO: read `ctx.client` at each call site (it changes on server restarts).
+    const viewer = ctx.main(Viewer)
+    const scene = ctx.client.rpc(ThreeViewport)
+
+    void viewer
+      .embed()
+      .then((embed) => setEmbedID(embed.id))
+      .catch(() => {})
+
+    const run = async (code: string): Promise<void> => {
+      setRendering(true)
+      try {
+        const requestID = crypto.randomUUID()
+        const result = await viewer.submit({ code })
+        let jpeg: string | null = null
+        if (result.ok) {
+          const id = embedID()
+          const image = id ? await ctx.embeds.capture(id) : undefined
+          jpeg = image ? toBase64(image) : null
+        }
+        setError(result.error ?? null)
+        await scene.result({
+          requestID,
+          ok: result.ok,
+          error: result.error ?? null,
+          jpeg,
+        })
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : String(cause))
+      } finally {
+        setRendering(false)
+      }
+    }
+
+    void scene
+      .current({})
+      .then((state) => {
+        const latest = (state as { code: string | null }).code
+        if (latest) void run(latest)
+      })
+      .catch(() => {})
+
+    const unsubscribe = scene.events.on("scene", (event) => {
+      void run((event.data as { code: string }).code)
     })
-    .catch(() => {})
-  const unsubscribe = view.events.on("scene", (event) => {
-    setCode((event.data as { code: string }).code)
-  })
-  onCleanup(unsubscribe)
+    onCleanup(unsubscribe)
+  }
+
+  // --- UI ---
 
   ctx.add(Command, {
     id: "open",
@@ -99,79 +96,7 @@ export const setup: Plugin.Setup<typeof definition> = (ctx) => {
     id: "main",
     region: "side",
     list: (input) => (input.open.includes("main") ? [tab] : []),
-    render: () => <Viewport code={code()} error={error()} onError={setError} />,
-  })
-
-  function Viewport(props: {
-    code: string | null
-    error: string | null
-    onError: (message: string | null) => void
-  }) {
-    let container!: HTMLDivElement
-    let canvas!: HTMLCanvasElement
-
-    onMount(() => {
-      const renderer = new THREE.WebGLRenderer({ canvas, antialias: true })
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2))
-
-      const camera = new THREE.PerspectiveCamera(50, 1, 0.1, 100)
-      camera.position.set(3.2, 2.4, 4.2)
-
-      const controls = new OrbitControls(camera, canvas)
-      controls.enableDamping = true
-
-      let scene = new THREE.Scene()
-      let running = true
-
-      const resize = () => {
-        const width = container.clientWidth || 1
-        const height = container.clientHeight || 1
-        renderer.setSize(width, height, false)
-        camera.aspect = width / height
-        camera.updateProjectionMatrix()
-      }
-      const observer = new ResizeObserver(resize)
-      observer.observe(container)
-      resize()
-
-      const clock = new THREE.Clock()
-      const loop = () => {
-        if (!running) return
-        requestAnimationFrame(loop)
-        controls.update()
-        const tick = scene.userData.tick as ((dt: number, t: number) => void) | undefined
-        tick?.(clock.getDelta(), clock.elapsedTime)
-        renderer.render(scene, camera)
-      }
-      loop()
-
-      // Rebuild the scene whenever new code arrives (initial value included).
-      createComputed(
-        on(
-          () => props.code,
-          (source) => {
-            disposeScene(scene)
-            scene = new THREE.Scene()
-            if (source === null) {
-              buildDemoScene(scene)
-              props.onError(null)
-            } else {
-              applyScene(source, scene, props.onError)
-            }
-          },
-        ),
-      )
-
-      onCleanup(() => {
-        running = false
-        observer.disconnect()
-        controls.dispose()
-        disposeScene(scene)
-        renderer.dispose()
-      })
-    })
-
-    return (
+    render: () => (
       <div
         style={{
           display: "flex",
@@ -181,7 +106,7 @@ export const setup: Plugin.Setup<typeof definition> = (ctx) => {
           gap: "6px",
         }}
       >
-        <Show when={props.error}>
+        <Show when={error()}>
           {(message) => (
             <div
               style={{
@@ -199,7 +124,6 @@ export const setup: Plugin.Setup<typeof definition> = (ctx) => {
           )}
         </Show>
         <div
-          ref={container}
           style={{
             flex: "1",
             "min-height": "0",
@@ -209,26 +133,38 @@ export const setup: Plugin.Setup<typeof definition> = (ctx) => {
             background: "#15151b",
           }}
         >
-          <canvas ref={canvas} style={{ width: "100%", height: "100%", display: "block" }} />
-          <Show when={code() === null}>
-            <div
-              style={{
-                position: "absolute",
-                inset: "auto 0 8px 0",
-                "text-align": "center",
-                "font-size": "11px",
-                opacity: 0.55,
-                "pointer-events": "none",
-              }}
-            >
-              {ctx.t("viewport.empty")}
-            </div>
+          <Show
+            when={isDesktop}
+            fallback={
+              <div style={{ "font-size": "12px", opacity: 0.6, padding: "16px" }}>
+                The 3D viewport is available in the OpenCode Desktop app.
+              </div>
+            }
+          >
+            <ctx.embeds.View id={embedID() ?? undefined} visible>
+              <Show when={!embedID()}>
+                <div
+                  style={{
+                    position: "absolute",
+                    inset: 0,
+                    display: "flex",
+                    "align-items": "center",
+                    "justify-content": "center",
+                    "font-size": "12px",
+                    opacity: 0.6,
+                    "pointer-events": "none",
+                  }}
+                >
+                  {ctx.t("viewport.starting")}
+                </div>
+              </Show>
+            </ctx.embeds.View>
           </Show>
         </div>
         <div style={{ "font-size": "11px", opacity: 0.55 }}>
-          {`three r${THREE.REVISION} · ${ctx.t("viewport.hint")}`}
+          {rendering() ? ctx.t("viewport.rendering") : ctx.t("viewport.hint")}
         </div>
       </div>
-    )
-  }
+    ),
+  })
 }

@@ -7,11 +7,12 @@ The agent writes Three.js scene code, the plugin renders it live in the OpenCode
 ## How it works
 
 ```
-agent ── threejs_preview(code) ──▶ server part ── RPC ──▶ GUI (main process)
-                                                            │
-                                            isolated WebContentsView renders the scene
-                                                            │
-agent ◀── screenshot + console errors ── embed.capture() ───┘
+agent ── threejs_preview(code) ──▶ server part ── RPC event ──▶ GUI window
+                                                                  │
+                                    Ipc submit ──▶ main process ──▶ isolated WebContentsView
+                                                                    (sandboxed Chromium, no Node)
+                                                                  │
+agent ◀── screenshot file + errors ── embed.capture() ◀────────────┘
 ```
 
 - **Server part** — registers the `threejs_preview` tool
@@ -22,13 +23,18 @@ Scene code runs in an isolated Electron `WebContentsView`, so a crash only kills
 
 ## Status
 
-🚧 In design — see [PLAN.md](docs/PLAN.md).
+Milestone 2 complete:
+
+- **Isolated viewer** — scene code evaluates in a sandboxed Electron `WebContentsView` (no Node access), managed by the GUI main process. A crash only kills the preview.
+- **Feedback loop** — `threejs_preview` → RPC `scene` event → window submits to the viewer → `embed.capture()` screenshot → forwarded back to the tool as a JPEG file the agent can see. Falls back gracefully when the Desktop app or the panel isn't available.
+- Remaining: `CodeBlock` renderer for ` ```threejs ` blocks, `ctx.client` read-at-call-site, hardening.
 
 ## Development
 
 ```bash
-bun install
-vite build --watch   # rebuilds the GUI bundle; hot-reloads in every desktop window
+npm run build     # viewer IIFE (three inlined), then the gui-experimental bundle
+npm run watch     # rebuild on change; GUI hot-reloads in every desktop window
+npm run typecheck
 ```
 
-Load as a local plugin from `.opencode/plugins/threejs-viewport/`, or add the directory to `plugins` in your global `opencode.json(c)`.
+Load as a local plugin from `.opencode/plugins/threejs-viewport/`, or add the directory to `plugins` in your global `opencode.json(c)` (the Desktop app reads only `opencode.json(c)`, not `cli.json`).
