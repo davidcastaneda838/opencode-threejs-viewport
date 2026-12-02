@@ -1,0 +1,21 @@
+{
+  "name": "opencode-threejs-viewport",
+  "version": "0.0.1",
+  "description": "Live Three.js viewport for OpenCode Desktop — the agent writes scene code, sees the render, and iterates.",
+  "type": "module",
+  "license": "MIT",
+  "exports": {
+    ".": "./src/index.ts",
+    "./rpc": "./src/rpc.ts",
+    "./gui-experimental": "./dist/gui-experimental.cjs"
+  },
+  "files": ["src", "dist"],
+  "dependencies": {
+    "@opencode/plugin": "latest"
+  },
+  "devDependencies": {
+    "vite": "^7.0.0",
+    "vite-plugin-solid": "^2.11.0",
+    "solid-js": "^1.9.0"
+  }
+}
